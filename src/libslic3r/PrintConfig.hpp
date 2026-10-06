@@ -401,6 +401,11 @@ inline bool is_auto_filament_map_mode(FilamentMapMode mode) {
 enum CounterboreHoleBridgingOption {
     chbNone, chbBridges, chbFilled
 };
+
+// AeroWing stiffeners: a manual grid, or one of the automatic layouts.
+enum AeroWingStiffenerLayout {
+    awslManual, awslSpanwise, awslDiagonal, awslTriangular
+};
 extern std::string get_extruder_variant_string(ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type);
 
 // 最基础的参数idx查找方法，遍历varint list寻找对应的idx
@@ -557,6 +562,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TopOneWallType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ReduceInfillRetractionMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(FilamentMetalStickiness)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(CounterboreHoleBridgingOption)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AeroWingStiffenerLayout)
 #undef CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS
 
 // Defines each and every confiuration option of Slic3r, including the properties of the GUI dialogs.
@@ -1520,6 +1526,14 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionBool,               aero_wing_secondary_stiffeners))
     ((ConfigOptionFloat,              aero_wing_secondary_stiffener_spacing))
     ((ConfigOptionFloat,              aero_wing_secondary_stiffener_angle))
+    ((ConfigOptionFloat,              aero_wing_max_stiffener_tilt))
+    ((ConfigOptionBool,               aero_wing_bond_stiffeners))
+    ((ConfigOptionEnum<AeroWingStiffenerLayout>, aero_wing_stiffener_layout))
+    ((ConfigOptionFloat,              aero_wing_diagonal_stiffener_angle))
+    ((ConfigOptionFloat,              aero_wing_diagonal_stiffener_spacing))
+    ((ConfigOptionBool,               aero_wing_lightening_holes))
+    ((ConfigOptionBool,               aero_wing_rod_hole_stiffeners))
+    ((ConfigOptionBool,               aero_wing_servo_cover))
     ((ConfigOptionBool,               spiral_mode))
     ((ConfigOptionBool,               spiral_mode_smooth))
     ((ConfigOptionFloatOrPercent,     spiral_mode_max_xy_smoothing))

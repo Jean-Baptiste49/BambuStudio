@@ -551,6 +551,14 @@ static const t_config_enum_values s_keys_map_CounterboreHoleBridgingOption{
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(CounterboreHoleBridgingOption)
 
+static const t_config_enum_values s_keys_map_AeroWingStiffenerLayout{
+    { "manual",     awslManual },
+    { "spanwise",   awslSpanwise },
+    { "diagonal",   awslDiagonal },
+    { "triangular", awslTriangular },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(AeroWingStiffenerLayout)
+
 //BBS
 std::string get_extruder_variant_string(ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type)
 {
@@ -5352,7 +5360,9 @@ void PrintConfigDef::init_fff_params()
     def = this->add("aero_wing_mode", coBool);
     def->label = L("Enable AeroWing mode");
     def->category = L("Others");
-    def->tooltip = L("Enable AeroWing mode for internal wing stiffeners.");
+    def->tooltip = L("Add internal stiffeners to a spiral vase print, such as a wing printed upright. On every layer, the "
+                     "outer wall, the stiffeners and the walls of holes are printed as one continuous loop. Requires "
+                     "spiral vase mode.");
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionBool(false));
 
@@ -5363,20 +5373,39 @@ void PrintConfigDef::init_fff_params()
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionBool(false));
 
-    def = this->add("aero_wing_stiffener_orientation", coFloat);
-    def->label = L("Stiffener orientation");
+    def = this->add("aero_wing_stiffener_layout", coEnum);
+    def->label = L("Stiffener layout");
     def->category = L("Others");
-    def->tooltip = L("Orientation of all AeroWing stiffeners and hole connections around Z. 0 degrees points along +Y, +90 along -X, and -90 along +X. Both stiffener sets share this orientation; spacing and tilt follow the rotated axes.");
-    def->sidetext = L("°");
-    def->min = -180.;
-    def->max = 180.;
+    def->tooltip = L("How the stiffeners are placed.\n"
+                     "Manual grid: parallel stiffeners at the stiffener spacing and angle, repeated across the whole "
+                     "object.\n"
+                     "The automatic layouts follow the shape: a main stiffener runs along the thickest part of the "
+                     "section, stiffeners end where the section has no room left, and a part behind a narrow neck, such "
+                     "as an elevon behind a living hinge, only gets spanwise stiffeners.\n"
+                     "Spanwise: stiffeners along the span, further apart where the section is thinner.\n"
+                     "Diagonal grid: straight stiffeners crossing at plus and minus the diagonal stiffener angle, from "
+                     "the leading edge to the hinge. They hold the section in shape against twisting and shear better "
+                     "than spanwise ones, for more material.\n"
+                     "Triangular grid: both, for the stiffest structure.");
+    def->enum_keys_map = &ConfigOptionEnum<AeroWingStiffenerLayout>::get_enum_values();
+    def->enum_values.emplace_back("manual");
+    def->enum_values.emplace_back("spanwise");
+    def->enum_values.emplace_back("diagonal");
+    def->enum_values.emplace_back("triangular");
+    def->enum_labels.emplace_back(L("Manual grid"));
+    def->enum_labels.emplace_back(L("Spanwise (automatic)"));
+    def->enum_labels.emplace_back(L("Diagonal grid (automatic)"));
+    def->enum_labels.emplace_back(L("Triangular grid (automatic)"));
     def->mode = comSimple;
-    def->set_default_value(new ConfigOptionFloat(0.));
+    def->set_default_value(new ConfigOptionEnum<AeroWingStiffenerLayout>(awslManual));
 
     def = this->add("aero_wing_stiffener_spacing", coFloat);
     def->label = L("Stiffener spacing");
     def->category = L("Others");
-    def->tooltip = L("Distance perpendicular to the stiffeners in each XY layer, along the rotated X axis. Stiffeners are repeated across the entire object with the configured tilt. Those without enough room are skipped.");
+    def->tooltip = L("Distance between the stiffeners of a manual grid, along the rotated X axis, or between the spanwise "
+                     "stiffeners of an automatic layout, including those of a control surface such as an elevon. Spanwise "
+                     "stiffeners keep it where the section is thickest and get further apart where it is thinner. Diagonal "
+                     "stiffeners have their own spacing.");
     def->sidetext = L("mm");
     def->min = 0.1;
     def->mode = comSimple;
@@ -5385,7 +5414,9 @@ void PrintConfigDef::init_fff_params()
     def = this->add("aero_wing_stiffener_angle", coFloat);
     def->label = L("Stiffener angle");
     def->category = L("Others");
-    def->tooltip = L("AeroWing stiffener tilt around the rotated Y axis, as set by Stiffener orientation. 0 degrees is vertical along Z. As height increases, positive angles shift the stiffener toward rotated +X and negative angles toward rotated -X, starting from the first spiral layer.");
+    def->tooltip = L("Tilt of the manual grid from vertical, around the rotated Y axis. As height increases, positive angles "
+                     "shift the stiffeners toward rotated +X and negative angles toward rotated -X, starting from the first "
+                     "spiral layer.");
     def->sidetext = L("°");
     def->min = -89.;
     def->max = 89.;
@@ -5395,14 +5426,16 @@ void PrintConfigDef::init_fff_params()
     def = this->add("aero_wing_secondary_stiffeners", coBool);
     def->label = L("Enable a second set of stiffeners");
     def->category = L("Others");
-    def->tooltip = L("Add a second set of AeroWing stiffeners with its own spacing and tilt. Stiffeners that overlap or are too close on a layer are omitted to preserve the continuous path.");
+    def->tooltip = L("Add a second manual grid with its own spacing and angle, for example at the opposite angle to form a "
+                     "diagonal grid. Where stiffeners of both grids coincide or are too close on a layer, only one is "
+                     "printed.");
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("aero_wing_secondary_stiffener_spacing", coFloat);
     def->label = L("Second set stiffener spacing");
     def->category = L("Others");
-    def->tooltip = L("Distance along the rotated X axis between stiffeners in the second AeroWing set.");
+    def->tooltip = L("Distance along the rotated X axis between the stiffeners of the second grid.");
     def->sidetext = L("mm");
     def->min = 0.1;
     def->mode = comSimple;
@@ -5411,12 +5444,101 @@ void PrintConfigDef::init_fff_params()
     def = this->add("aero_wing_secondary_stiffener_angle", coFloat);
     def->label = L("Second set stiffener angle");
     def->category = L("Others");
-    def->tooltip = L("Tilt of the second AeroWing stiffener set around the rotated Y axis, as set by Stiffener orientation. 0 degrees is vertical along Z. Positive angles shift toward rotated +X and negative angles toward rotated -X as height increases, starting from the first spiral layer.");
+    def->tooltip = L("Tilt of the second grid from vertical, around the rotated Y axis, as for the stiffener angle.");
     def->sidetext = L("°");
     def->min = -89.;
     def->max = 89.;
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionFloat(-45.));
+
+    def = this->add("aero_wing_diagonal_stiffener_spacing", coFloat);
+    def->label = L("Diagonal stiffener spacing");
+    def->category = L("Others");
+    def->tooltip = L("Distance between parallel diagonal stiffeners, measured perpendicular to them. At 45 degrees, the "
+                     "stiffeners crossing each one are also this far apart along it.");
+    def->sidetext = L("mm");
+    def->min = 0.1;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(20.));
+
+    def = this->add("aero_wing_diagonal_stiffener_angle", coFloat);
+    def->label = L("Diagonal stiffener angle");
+    def->category = L("Others");
+    def->tooltip = L("Tilt from vertical of the automatic diagonal stiffeners. They cross at plus and minus this angle, "
+                     "forming diamonds, square at 45 degrees. Limited to the maximum stiffener tilt.");
+    def->sidetext = L("°");
+    def->min = 10.;
+    def->max = 75.;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(45.));
+
+    def = this->add("aero_wing_max_stiffener_tilt", coFloat);
+    def->label = L("Maximum stiffener tilt");
+    def->category = L("Others");
+    def->tooltip = L("Steepest tilt from vertical of automatic stiffeners, so that each layer of a stiffener is supported "
+                     "by the one below: at 45 degrees, it shifts by one layer height per layer. Where the shape changes "
+                     "faster, for example near a swept wing tip, the stiffeners start turning earlier instead of "
+                     "overhanging further.");
+    def->sidetext = L("°");
+    def->min = 0.;
+    def->max = 75.;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(45.));
+
+    def = this->add("aero_wing_lightening_holes", coBool);
+    def->label = L("Lightening holes in diagonal stiffeners");
+    def->category = L("Others");
+    def->tooltip = L("Cut an egg-shaped hole into the diagonal stiffeners between each two crossings to save weight. Each "
+                     "hole is rounded at its bottom and closes to a point at 45 degrees at its top, so it prints without "
+                     "support, and leaves a short flange along both skins. Spanwise stiffeners, including the main one, stay "
+                     "solid, and so do the diagonal ones where they cross, at their ends and next to holes of the model. "
+                     "Holes need a section at least about 5 mm thick.");
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("aero_wing_rod_hole_stiffeners", coBool);
+    def->label = L("Use rod holes as stiffeners");
+    def->category = L("Others");
+    def->tooltip = L("Treat every hole through the section, such as a tunnel for a carbon rod, as a stiffener: it is also "
+                     "tied to the wall below it, so the tunnel joins both skins, and other stiffeners give way to it. With "
+                     "an automatic layout, the rod replaces the spanwise stiffeners running within a quarter spacing of "
+                     "it wherever it is tied.");
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("aero_wing_servo_cover", coBool);
+    def->label = L("Servo cover");
+    def->category = L("Others");
+    def->tooltip = L("Where a control surface, such as an elevon, is still joined to the wing below the layer where its "
+                     "hinge starts, treat that root as a servo cover, to be cut free from the wing after printing. Behind "
+                     "the hinge, the cover gets stiffeners every five line widths, which tie a socket inside it to both "
+                     "skins and continue 5 mm into the control surface, so they carry the servo's force into it. In "
+                     "front of the hinge, a band as wide as the cover's radius around the hinge, plus about a millimetre, "
+                     "stays free of stiffeners in the cover and just above it: there, the cover is held to the wing by "
+                     "its skin only, which is easy to cut.");
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("aero_wing_bond_stiffeners", coBool);
+    def->label = L("Bond stiffeners to the opposite wall");
+    def->category = L("Others");
+    def->tooltip = L("End each stiffener one line spacing from the wall it points at, so that it fuses with that wall like "
+                     "two adjacent walls. The stiffener then joins both skins, carries shear between them and supports "
+                     "the far skin against buckling. When disabled, the tip stops one line width short and only touches "
+                     "the wall.");
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("aero_wing_stiffener_orientation", coFloat);
+    def->label = L("Stiffener orientation");
+    def->category = L("Others");
+    def->tooltip = L("Direction around Z in which the stiffeners and hole connections cross each layer: 0 degrees points "
+                     "along +Y, +90 along -X and -90 along +X. Spacing and angles are measured in this rotated frame.");
+    def->sidetext = L("°");
+    def->min = -180.;
+    def->max = 180.;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(0.));
 
     def = this->add("spiral_mode", coBool);
     def->label = L("Spiral vase");

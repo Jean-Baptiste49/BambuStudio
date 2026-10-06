@@ -3523,12 +3523,23 @@ void TabPrint::build()
         optgroup = page->new_optgroup(L("AeroWing"), L"param_special");
         optgroup->append_single_option_line("aero_wing_mode");
         optgroup->append_single_option_line("aero_wing_close_top");
-        optgroup->append_single_option_line("aero_wing_stiffener_orientation");
+        optgroup->append_single_option_line("aero_wing_stiffener_layout");
         optgroup->append_single_option_line("aero_wing_stiffener_spacing");
+        // Manual grid
         optgroup->append_single_option_line("aero_wing_stiffener_angle");
         optgroup->append_single_option_line("aero_wing_secondary_stiffeners");
         optgroup->append_single_option_line("aero_wing_secondary_stiffener_spacing");
         optgroup->append_single_option_line("aero_wing_secondary_stiffener_angle");
+        // Automatic layouts
+        optgroup->append_single_option_line("aero_wing_diagonal_stiffener_spacing");
+        optgroup->append_single_option_line("aero_wing_diagonal_stiffener_angle");
+        optgroup->append_single_option_line("aero_wing_max_stiffener_tilt");
+        optgroup->append_single_option_line("aero_wing_lightening_holes");
+        // Both
+        optgroup->append_single_option_line("aero_wing_rod_hole_stiffeners");
+        optgroup->append_single_option_line("aero_wing_servo_cover");
+        optgroup->append_single_option_line("aero_wing_bond_stiffeners");
+        optgroup->append_single_option_line("aero_wing_stiffener_orientation");
 
         optgroup = page->new_optgroup(L("Special mode"), L"param_special");
         optgroup->append_single_option_line("slicing_mode", "special-slicing-modes");

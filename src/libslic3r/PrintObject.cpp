@@ -462,6 +462,84 @@ std::unordered_map<int, std::unordered_map<int, double>> PrintObject::calc_estim
 // 1) Merges typed region slices into stInternal type.
 // 2) Increases an "extra perimeters" counter at region slices where needed.
 // 3) Generates perimeters, gap fills and fill regions (fill regions of type stInternal).
+// AeroWing automatic stiffeners run through the whole object, so they are
+// planned once from every spiral section before the layers generate their
+// walls in parallel. Each layer keeps the sites crossing it. False when a
+// servo cover was asked for but not found.
+static bool plan_aero_wing_stiffeners(PrintObject &object)
+{
+    for (Layer *layer : object.layers()) {
+        layer->aero_wing_sites.clear();
+        layer->aero_wing_reserved.clear();
+    }
+    const PrintConfig &config = object.print()->config();
+    const bool automatic = config.aero_wing_stiffener_layout != awslManual;
+    if (!config.spiral_mode || !config.aero_wing_mode || (!automatic && !config.aero_wing_servo_cover) ||
+        object.layers().empty() || object.layers().front()->regions().empty())
+        return true;
+    // The layers that LayerRegion::make_perimeters() prints as AeroWing spirals.
+    const PrintRegionConfig &region_config = object.layers().front()->regions().front()->region().config();
+    std::vector<ExPolygon> sections(object.layers().size());
+    std::vector<double>    z(object.layers().size());
+    // Outer wall line width of the spiral layers. Without solid bottom layers,
+    // the first one is a spiral layer too, but prints the initial layer width.
+    double                 line_width = 0.;
+    for (size_t i = 0; i < object.layers().size(); ++i) {
+        const Layer *layer = object.layers()[i];
+        z[i] = layer->slice_z;
+        const bool closed_top = config.aero_wing_close_top &&
+                                (layer->upper_layer == nullptr || layer->upper_layer->upper_layer == nullptr);
+        if (closed_top || layer->id() < size_t(region_config.bottom_shell_layers.value) ||
+            layer->print_z < region_config.bottom_shell_thickness - EPSILON || layer->lslices.empty() ||
+            layer->regions().empty())
+            continue;
+        // Negligible fragments are dropped from AeroWing sections; plan the main one.
+        sections[i] = *std::max_element(layer->lslices.begin(), layer->lslices.end(),
+            [](const ExPolygon &a, const ExPolygon &b) { return a.area() < b.area(); });
+        if (line_width == 0. || i == 1)
+            line_width = layer->regions().front()->flow(frExternalPerimeter).width();
+    }
+    if (line_width <= 0.)
+        return true;
+    AeroWing::AutoStiffenerParams params;
+    params.spacing_mm          = config.aero_wing_stiffener_spacing.value;
+    params.max_tilt_degrees    = config.aero_wing_max_stiffener_tilt.value;
+    params.line_width_mm       = line_width;
+    params.orientation_degrees = config.aero_wing_stiffener_orientation.value;
+    params.pattern             = config.aero_wing_stiffener_layout == awslSpanwise ? AeroWing::StiffenerPattern::Spanwise :
+                                 config.aero_wing_stiffener_layout == awslDiagonal ? AeroWing::StiffenerPattern::Diagonal :
+                                                                                     AeroWing::StiffenerPattern::Triangular;
+    params.diagonal_angle_degrees = config.aero_wing_diagonal_stiffener_angle.value;
+    params.diagonal_spacing_mm    = config.aero_wing_diagonal_stiffener_spacing.value;
+    params.rod_holes           = config.aero_wing_rod_hole_stiffeners;
+    params.lightening_holes    = config.aero_wing_lightening_holes;
+    if (automatic) {
+        std::vector<std::vector<AeroWing::StiffenerSite>> sites = AeroWing::plan_stiffeners(sections, z, params);
+        size_t planned = 0;
+        for (size_t i = 0; i < sites.size(); ++i) {
+            planned += sites[i].size();
+            object.layers()[i]->aero_wing_sites = std::move(sites[i]);
+        }
+        BOOST_LOG_TRIVIAL(info) << "AeroWing planned " << planned << " automatic stiffener sections over "
+                                << object.layers().size() << " layers";
+    }
+    if (config.aero_wing_servo_cover) {
+        AeroWing::ServoCover cover = AeroWing::plan_servo_cover(sections, z, params);
+        if (!cover.found) {
+            BOOST_LOG_TRIVIAL(warning) << "AeroWing found no servo cover";
+            return false;
+        }
+        for (size_t i = 0; i < cover.layers.size(); ++i) {
+            Layer *layer = object.layers()[i];
+            layer->aero_wing_sites.insert(layer->aero_wing_sites.end(), cover.layers[i].sites.begin(), cover.layers[i].sites.end());
+            layer->aero_wing_reserved = std::move(cover.layers[i].reserved);
+        }
+        BOOST_LOG_TRIVIAL(info) << "AeroWing servo cover below Z = " << z[cover.top_layer] << " mm, hinge at X = "
+                                << cover.hinge_x << ", Y = " << cover.hinge_y << " mm, radius " << cover.radius << " mm";
+    }
+    return true;
+}
+
 void PrintObject::make_perimeters()
 {
     // prerequisites
@@ -570,6 +648,11 @@ void PrintObject::make_perimeters()
     }
 #endif
 
+    if (!plan_aero_wing_stiffeners(*this))
+        this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,
+            _u8L("AeroWing found no servo cover: no control surface is joined to the wing below the layer where "
+                 "its hinge starts. The servo cover option has no effect on this object."));
+
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - start";
 #if 1
     tbb::parallel_for(
@@ -589,6 +672,28 @@ void PrintObject::make_perimeters()
 #endif
     m_print->throw_if_canceled();
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - end";
+
+    if (m_print->config().aero_wing_mode) {
+        // Tip fragments are dropped per layer; report them once per object.
+        size_t dropped_layers = 0;
+        double first_z = 0., last_z = 0.;
+        for (const Layer *layer : m_layers)
+            for (const LayerRegion *region : layer->regions())
+                if (region->aero_wing_dropped_islands > 0) {
+                    if (dropped_layers++ == 0) first_z = layer->print_z;
+                    last_z = layer->print_z;
+                    break;
+                }
+        if (dropped_layers > 0) {
+            BOOST_LOG_TRIVIAL(warning) << "AeroWing dropped negligible section fragments on " << dropped_layers
+                                       << " layers between Z = " << first_z << " and " << last_z << " mm";
+            this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,
+                Slic3r::format(_u8L("AeroWing omitted tiny fragments of the cross-section, which a single spiral wall "
+                                    "cannot reach, on %1% layer(s) between Z = %2% mm and Z = %3% mm. Standard spiral "
+                                    "vase mode omits them as well."),
+                               dropped_layers, Slic3r::format("%.2f", first_z), Slic3r::format("%.2f", last_z)));
+        }
+    }
 
     if (this->m_print->m_config.z_direction_outwall_speed_continuous) {
         // BBS: get continuity of nodes

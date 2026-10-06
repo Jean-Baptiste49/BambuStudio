@@ -3,6 +3,7 @@ add_executable(aero_wing_tests
     fff_print_tests.cpp
     test_aero_wing.cpp
     aero_wing_test_dependencies.cpp
+    aero_wing_stl_diag.cpp # TEMP-DIAG
     ${PROJECT_SOURCE_DIR}/src/slic3r/Utils/BBLUtil.cpp
     ${PROJECT_SOURCE_DIR}/src/slic3r/Utils/Http.cpp
 )

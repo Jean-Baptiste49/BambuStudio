@@ -211,6 +211,7 @@ void Layer::make_perimeters()
  			(*layerm)->perimeters.clear();
  			(*layerm)->fills.clear();
  			(*layerm)->thin_fills.clear();
+ 			(*layerm)->aero_wing_dropped_islands = 0;
     	} else {
 	        size_t region_id = layerm - m_regions.begin();
 	        if (done[region_id])
@@ -239,6 +240,7 @@ void Layer::make_perimeters()
                 other_layerm->perimeters.clear();
                 other_layerm->fills.clear();
                 other_layerm->thin_fills.clear();
+                other_layerm->aero_wing_dropped_islands = 0;
                 // layer_region_ids.push_back(next_region_id);
                 layerms.push_back(other_layerm);
                 done[it - m_regions.begin()] = true;

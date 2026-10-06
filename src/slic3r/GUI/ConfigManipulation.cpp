@@ -943,14 +943,24 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool lattice_options = have_infill && config->option<ConfigOptionEnum<InfillPattern>>("sparse_infill_pattern")->value == InfillPattern::ip2DLattice;
     for (auto el : {"sparse_infill_lattice_angle_1", "sparse_infill_lattice_angle_2"}) toggle_line(el, lattice_options);
 
-    toggle_field("aero_wing_close_top", config->opt_bool("aero_wing_mode"));
-    toggle_field("aero_wing_stiffener_orientation", config->opt_bool("aero_wing_mode"));
-    toggle_field("aero_wing_stiffener_spacing", config->opt_bool("aero_wing_mode"));
-    toggle_field("aero_wing_stiffener_angle", config->opt_bool("aero_wing_mode"));
-    toggle_field("aero_wing_secondary_stiffeners", config->opt_bool("aero_wing_mode"));
-    const bool secondary_stiffeners = config->opt_bool("aero_wing_mode") && config->opt_bool("aero_wing_secondary_stiffeners");
-    toggle_field("aero_wing_secondary_stiffener_spacing", secondary_stiffeners);
-    toggle_field("aero_wing_secondary_stiffener_angle", secondary_stiffeners);
+    // AeroWing: show only the options of the chosen stiffener layout.
+    const bool aero_wing        = config->opt_bool("aero_wing_mode");
+    const auto stiffener_layout = config->opt_enum<AeroWingStiffenerLayout>("aero_wing_stiffener_layout");
+    const bool manual_grid      = aero_wing && stiffener_layout == awslManual;
+    const bool auto_stiffeners  = aero_wing && stiffener_layout != awslManual;
+    const bool diagonals        = auto_stiffeners && stiffener_layout != awslSpanwise;
+    for (auto el : {"aero_wing_close_top", "aero_wing_stiffener_layout", "aero_wing_stiffener_spacing",
+                    "aero_wing_rod_hole_stiffeners", "aero_wing_servo_cover", "aero_wing_bond_stiffeners",
+                    "aero_wing_stiffener_orientation"})
+        toggle_line(el, aero_wing);
+    toggle_line("aero_wing_stiffener_angle", manual_grid);
+    toggle_line("aero_wing_secondary_stiffeners", manual_grid);
+    for (auto el : {"aero_wing_secondary_stiffener_spacing", "aero_wing_secondary_stiffener_angle"})
+        toggle_line(el, manual_grid && config->opt_bool("aero_wing_secondary_stiffeners"));
+    // Only diagonal stiffeners get lightening holes.
+    for (auto el : {"aero_wing_diagonal_stiffener_spacing", "aero_wing_diagonal_stiffener_angle", "aero_wing_lightening_holes"})
+        toggle_line(el, diagonals);
+    toggle_line("aero_wing_max_stiffener_tilt", auto_stiffeners);
 
     bool has_spiral_vase         = config->opt_bool("spiral_mode");
     toggle_line("spiral_mode_smooth", has_spiral_vase);

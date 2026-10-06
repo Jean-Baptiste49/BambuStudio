@@ -1023,6 +1023,9 @@ bool Preset::has_cali_lines(PresetBundle* preset_bundle)
 static std::vector<std::string> s_Preset_print_options {
     "aero_wing_mode", "aero_wing_close_top", "aero_wing_stiffener_orientation", "aero_wing_stiffener_spacing", "aero_wing_stiffener_angle",
     "aero_wing_secondary_stiffeners", "aero_wing_secondary_stiffener_spacing", "aero_wing_secondary_stiffener_angle",
+    "aero_wing_stiffener_layout", "aero_wing_max_stiffener_tilt", "aero_wing_bond_stiffeners",
+    "aero_wing_diagonal_stiffener_angle", "aero_wing_diagonal_stiffener_spacing", "aero_wing_lightening_holes", "aero_wing_rod_hole_stiffeners",
+    "aero_wing_servo_cover",
     "layer_height", "initial_layer_print_height", "wall_loops", "slice_closing_radius", "spiral_mode", "spiral_mode_smooth", "spiral_mode_max_xy_smoothing", "slicing_mode",
     "top_shell_layers", "top_shell_thickness", "bottom_shell_layers", "bottom_shell_thickness", "ensure_vertical_shell_thickness", "reduce_crossing_wall", "detect_thin_wall",
     "detect_overhang_wall", "top_color_penetration_layers", "bottom_color_penetration_layers",

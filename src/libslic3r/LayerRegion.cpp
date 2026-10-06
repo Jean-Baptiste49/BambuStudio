@@ -2,6 +2,7 @@
 #include "AeroWing/AeroWingGenerator.hpp"
 #include "BridgeDetector.hpp"
 #include "ClipperUtils.hpp"
+#include "format.hpp"
 #include "Geometry.hpp"
 #include "PerimeterGenerator.hpp"
 #include "Print.hpp"
@@ -133,6 +134,7 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
 {
     this->perimeters.clear();
     this->thin_fills.clear();
+    this->aero_wing_dropped_islands = 0;
 
     const PrintConfig &      print_config  = this->layer()->object()->print()->config();
     const PrintRegionConfig &region_config = this->region().config();
@@ -145,13 +147,38 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
         //FIXME account for raft layers.
         (this->layer()->id() >= size_t(region_config.bottom_shell_layers.value) &&
          this->layer()->print_z >= region_config.bottom_shell_thickness - EPSILON);
+    const bool aero_wing = print_config.aero_wing_mode && spiral_mode;
+    // Name the offending layer: a single bad section otherwise hides among hundreds.
+    auto aero_wing_error = [this](const char *message) {
+        return SlicingError(format(_u8L(message), format("%.2f", this->layer()->print_z)));
+    };
+    const double aero_wing_line_width = this->flow(frExternalPerimeter).width();
 
-    if (print_config.aero_wing_mode && spiral_mode && slices.surfaces.size() != 1)
-        throw SlicingError(L("AeroWing requires a single connected cross-section on every spiral layer."));
+    // AeroWing joins one connected section into a single loop per layer. Near a
+    // tip, a section can pinch off tiny fragments, e.g. the nose ahead of an
+    // elevon cutout. Drop those like standard spiral vase mode does; any
+    // significant extra island is still an error.
+    const SurfaceCollection *perimeter_slices = &slices;
+    SurfaceCollection        aero_wing_slices;
+    if (aero_wing && slices.surfaces.size() != 1) {
+        if (slices.surfaces.empty())
+            throw aero_wing_error(L("AeroWing requires a single connected cross-section on every spiral layer. "
+                                    "The layer at Z = %1% mm is empty."));
+        const auto main = std::max_element(slices.surfaces.begin(), slices.surfaces.end(),
+            [](const Surface &a, const Surface &b) { return a.expolygon.area() < b.expolygon.area(); });
+        for (const Surface &surface : slices.surfaces)
+            if (&surface != &*main &&
+                !AeroWing::is_negligible_island(surface.expolygon.area(), main->expolygon.area(), aero_wing_line_width))
+                throw aero_wing_error(L("AeroWing requires a single connected cross-section on every spiral layer. "
+                                        "The section at Z = %1% mm has separate islands."));
+        aero_wing_slices.surfaces.push_back(*main);
+        perimeter_slices = &aero_wing_slices;
+        this->aero_wing_dropped_islands += slices.surfaces.size() - 1;
+    }
 
     PerimeterGenerator g(
         // input:
-        &slices,
+        perimeter_slices,
         this->layer()->height,
         this->flow(frPerimeter),
         &region_config,
@@ -185,12 +212,21 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
     else
         g.process_classic();
 
-    if (print_config.aero_wing_mode && spiral_mode) {
-        std::vector<AeroWing::StiffenerGrid> grids {{print_config.aero_wing_stiffener_spacing.value,
-                                                   print_config.aero_wing_stiffener_angle.value}};
-        if (print_config.aero_wing_secondary_stiffeners)
-            grids.push_back({print_config.aero_wing_secondary_stiffener_spacing.value,
-                             print_config.aero_wing_secondary_stiffener_angle.value});
+    if (aero_wing) {
+        AeroWing::StiffenerLayout layout;
+        layout.bond_tips = print_config.aero_wing_bond_stiffeners;
+        layout.tie_holes = print_config.aero_wing_rod_hole_stiffeners;
+        // Planned for the whole object by PrintObject::make_perimeters(): the
+        // automatic layouts and the servo cover.
+        layout.sites    = this->layer()->aero_wing_sites;
+        layout.reserved = this->layer()->aero_wing_reserved;
+        if (print_config.aero_wing_stiffener_layout == awslManual) {
+            layout.grids.push_back({print_config.aero_wing_stiffener_spacing.value,
+                                    print_config.aero_wing_stiffener_angle.value});
+            if (print_config.aero_wing_secondary_stiffeners)
+                layout.grids.push_back({print_config.aero_wing_secondary_stiffener_spacing.value,
+                                        print_config.aero_wing_secondary_stiffener_angle.value});
+        }
         // Anchor the tilt at the first layer that actually receives a stiffener,
         // accounting for both solid-bottom layer count and minimum thickness.
         double first_spiral_z = this->layer()->slice_z;
@@ -201,51 +237,96 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
                 break;
             }
         }
-        if (!slices.surfaces.front().expolygon.holes.empty()) {
-            auto flattened = this->perimeters.flatten();
-            ExtrusionLoop *outer = nullptr;
-            std::vector<ExtrusionLoop> holes;
-            for (ExtrusionEntity *entity : flattened.entities) {
-                auto *loop = dynamic_cast<ExtrusionLoop *>(entity);
-                if (loop == nullptr)
-                    throw SlicingError(L("AeroWing requires one exterior perimeter and one perimeter per hole."));
-                if (loop->loop_role() & elrPerimeterHole)
-                    holes.push_back(*loop);
-                else if (outer == nullptr)
-                    outer = loop;
-                else
-                    throw SlicingError(L("AeroWing requires one exterior perimeter and one perimeter per hole."));
+        const double height      = this->layer()->slice_z - first_spiral_z;
+        const double orientation = print_config.aero_wing_stiffener_orientation.value;
+        if (!this->thin_fills.empty())
+            throw aero_wing_error(L("AeroWing needs every wall to be part of a closed loop, but the section at Z = %1% mm "
+                                    "also needs thin-wall or gap-fill extrusions. Disable \"Detect thin wall\" or widen "
+                                    "the thin part of the section."));
+
+        ExtrusionEntityCollection          flattened = this->perimeters.flatten();
+        std::vector<const ExtrusionLoop *> exteriors;
+        std::vector<ExtrusionLoop>         holes;
+        for (const ExtrusionEntity *entity : flattened.entities) {
+            const auto *loop = dynamic_cast<const ExtrusionLoop *>(entity);
+            if (loop == nullptr)
+                throw aero_wing_error(L("AeroWing requires one exterior perimeter and one perimeter per hole, "
+                                        "but the wall at Z = %1% mm is not a closed loop."));
+            if (loop->loop_role() & elrPerimeterHole)
+                holes.push_back(*loop);
+            else
+                exteriors.push_back(loop);
+        }
+        if (exteriors.empty())
+            throw aero_wing_error(L("AeroWing requires one exterior perimeter and one perimeter per hole, "
+                                    "but the section at Z = %1% mm has no exterior wall."));
+        // The wall offset can split a narrow neck of an otherwise single section.
+        // Keep the main loop and drop negligible fragments, as for the slices above.
+        const ExtrusionLoop *outer = *std::max_element(exteriors.begin(), exteriors.end(),
+            [](const ExtrusionLoop *a, const ExtrusionLoop *b) { return std::abs(a->polygon().area()) < std::abs(b->polygon().area()); });
+        if (exteriors.size() > 1) {
+            const double main_area = std::abs(outer->polygon().area());
+            for (const ExtrusionLoop *fragment : exteriors) {
+                if (fragment == outer) continue;
+                const Polygon polygon = fragment->polygon();
+                const bool encloses_hole = std::any_of(holes.begin(), holes.end(),
+                    [&polygon](const ExtrusionLoop &hole) { return polygon.contains(hole.first_point()); });
+                if (encloses_hole || !AeroWing::is_negligible_island(std::abs(polygon.area()), main_area, aero_wing_line_width))
+                    throw aero_wing_error(L("AeroWing requires a single connected cross-section on every spiral layer. "
+                                            "At Z = %1% mm the section has a neck narrower than one line width, "
+                                            "which splits its wall into separate loops."));
             }
-            if (outer == nullptr || holes.size() != slices.surfaces.front().expolygon.holes.size() || !this->thin_fills.empty())
-                throw SlicingError(L("AeroWing requires one exterior perimeter and one perimeter per hole."));
-            if (!AeroWing::connect_holes(*outer, holes, grids, this->layer()->slice_z - first_spiral_z,
-                                         0, print_config.aero_wing_stiffener_orientation.value))
-                throw SlicingError(L("AeroWing could not connect every hole through the available material. Check the clearance between the contours."));
-            // Preserve the collection hierarchy expected by cooling assignment,
-            // but discard the old separate loops and their obsolete node ranges.
-            // The wrapper must be sortable so GCode::Region::append forwards its
-            // single loop to extrude_entity(), which cannot extrude a collection.
-            // Traversal order is held inside that loop, not by this wrapper.
-            ExtrusionEntityCollection joined;
-            joined.no_sort = false;
-            joined.loop_node_range = {0, 0};
-            joined.append(std::move(*outer));
-            this->perimeters.clear();
-            this->perimeters.append(std::move(joined));
+            // The fragment's fill surface may remain: spiral mode forces 0% infill.
+            this->aero_wing_dropped_islands += exteriors.size() - 1;
+        }
+        // A web thinner than one line width merges a hole wall with its neighbour.
+        if (holes.size() != perimeter_slices->surfaces.front().expolygon.holes.size())
+            throw aero_wing_error(L("AeroWing requires one exterior perimeter and one perimeter per hole. At Z = %1% mm a "
+                                    "hole is closer than one line width to the outer surface or to another hole, so their "
+                                    "walls merge. Move the hole or reduce the outer wall line width."));
+        // Holes accept overhang segments, but fins and connectors must attach to
+        // an exterior wall printed with the normal perimeter flow.
+        if (std::any_of(outer->paths.begin(), outer->paths.end(), [](const ExtrusionPath &path) { return is_bridge(path.role()); }))
+            throw aero_wing_error(L("AeroWing cannot attach stiffeners to the outer wall at Z = %1% mm because it contains "
+                                    "overhang segments. Disable \"Detect overhang wall\" or reorient the model."));
+
+        if (holes.empty() && exteriors.size() == 1) {
+            // Collections own their children; descend without flattening/copying.
+            ExtrusionEntity *entity = &this->perimeters;
+            while (auto *collection = dynamic_cast<ExtrusionEntityCollection *>(entity)) {
+                if (collection->entities.size() != 1)
+                    throw aero_wing_error(L("AeroWing requires exactly one perimeter on every spiral layer, "
+                                            "but the section at Z = %1% mm has several."));
+                entity = collection->entities.front();
+            }
+            auto *loop = dynamic_cast<ExtrusionLoop *>(entity);
+            if (loop == nullptr || !AeroWing::add_stiffeners(*loop, layout, height, 0, orientation))
+                throw aero_wing_error(L("AeroWing could not add stiffeners to the section at Z = %1% mm. "
+                                        "Its outer wall must be a single closed loop."));
             return;
         }
-        // Collections own their children; descend without flattening/copying.
-        ExtrusionEntity *entity = &this->perimeters;
-        while (auto *collection = dynamic_cast<ExtrusionEntityCollection *>(entity)) {
-            if (collection->entities.size() != 1)
-                throw SlicingError(L("AeroWing requires exactly one perimeter on every spiral layer."));
-            entity = collection->entities.front();
-        }
-        auto *loop = dynamic_cast<ExtrusionLoop *>(entity);
-        if (loop == nullptr || !this->thin_fills.entities.empty() ||
-            !AeroWing::add_stiffeners(*loop, grids, this->layer()->slice_z - first_spiral_z,
-                                         0, print_config.aero_wing_stiffener_orientation.value))
-            throw SlicingError(L("AeroWing could not fit a stiffener inside this cross-section. Use a wider section without holes or overhangs."));
+
+        ExtrusionLoop joined_loop = *outer;
+        if (holes.empty()) {
+            if (!AeroWing::add_stiffeners(joined_loop, layout, height, 0, orientation))
+                throw aero_wing_error(L("AeroWing could not add stiffeners to the section at Z = %1% mm. "
+                                        "Its outer wall must be a single closed loop."));
+        } else if (!AeroWing::connect_holes(joined_loop, holes, layout, height, 0, orientation))
+            throw aero_wing_error(L("AeroWing could not connect every hole at Z = %1% mm. Each hole is joined to the wall "
+                                    "directly above it along +Y (or along the rotated axis set by Stiffener orientation): "
+                                    "that route must stay inside the part, and the material between the hole and that "
+                                    "wall must be thicker than two outer wall line widths."));
+        // Preserve the collection hierarchy expected by cooling assignment,
+        // but discard the old separate loops and their obsolete node ranges.
+        // The wrapper must be sortable so GCode::Region::append forwards its
+        // single loop to extrude_entity(), which cannot extrude a collection.
+        // Traversal order is held inside that loop, not by this wrapper.
+        ExtrusionEntityCollection joined;
+        joined.no_sort = false;
+        joined.loop_node_range = {0, 0};
+        joined.append(std::move(joined_loop));
+        this->perimeters.clear();
+        this->perimeters.append(std::move(joined));
     }
 }
 

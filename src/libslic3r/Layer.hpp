@@ -7,6 +7,7 @@
 #include "SurfaceCollection.hpp"
 #include "ExtrusionEntityCollection.hpp"
 #include "RegionExpansion.hpp"
+#include "AeroWing/AeroWingGenerator.hpp"
 #include <libslic3r/Print.hpp>
 
 namespace Slic3r {
@@ -78,6 +79,10 @@ public:
     // ordered collection of extrusion paths to fill surfaces
     // (this collection contains only ExtrusionEntityCollection objects)
     ExtrusionEntityCollection   fills;
+
+    // AeroWing: negligible fragments dropped from this spiral layer's section,
+    // reported once per object as a warning by PrintObject::make_perimeters().
+    size_t                      aero_wing_dropped_islands = 0;
 
     Flow    flow(FlowRole role) const;
     Flow    flow(FlowRole role, double layer_height) const;
@@ -169,6 +174,12 @@ public:
     std::vector<std::pair<ExPolygon, int>> loverhangs_with_type;
     BoundingBox             loverhangs_bbox;
     std::vector<LoopNode>   loop_nodes;
+    // AeroWing automatic stiffeners crossing this layer, planned for the whole
+    // object by PrintObject::make_perimeters() before the walls are generated.
+    std::vector<AeroWing::StiffenerSite> aero_wing_sites;
+    // X ranges of the rotated frame kept for a servo cover's stiffeners, see
+    // AeroWing::plan_servo_cover().
+    std::vector<std::pair<coord_t, coord_t>> aero_wing_reserved;
     size_t                  region_count() const { return m_regions.size(); }
     const LayerRegion*      get_region(int idx) const { return m_regions[idx]; }
     LayerRegion*            get_region(int idx) { return m_regions[idx]; }
