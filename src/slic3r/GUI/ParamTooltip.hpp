@@ -42,6 +42,12 @@ public:
     // ComboBox::SetItemTooltip so hovering a dropdown item shows that value's description.
     static wxString ItemTooltip(const std::string &opt_key, const std::string &value_key);
 
+#ifdef __WXGTK__
+    // wxPopupTransientWindow::Show() grabs the pointer on GTK. A hover card must not: the option
+    // rows would stop receiving the motion/leave events that hide it, freezing the mouse.
+    bool Show(bool show = true) override { return wxPopupWindow::Show(show); }
+#endif
+
 private:
     ParamTooltip();
     ~ParamTooltip();

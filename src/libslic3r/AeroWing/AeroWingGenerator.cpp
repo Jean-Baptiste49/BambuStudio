@@ -19,10 +19,10 @@ bool valid_loop(const ExtrusionLoop &loop, bool allow_hole = false)
         (!allow_hole && (loop.loop_role() & elrPerimeterHole)))
         return false;
     for (const ExtrusionPath &path : loop.paths) {
-        // Overhang detection may split a hole into normal and bridging wall
+        // Overhang detection may split a contour into normal and bridging wall
         // segments. Joining that contour preserves each segment's role and flow.
-        const bool supported_overhang = allow_hole && path.role() == erOverhangPerimeter;
-        if (path.polyline.points.size() < 2 || (is_bridge(path.role()) && !supported_overhang))
+        if (path.polyline.points.size() < 2 ||
+            (is_bridge(path.role()) && path.role() != erOverhangPerimeter))
             return false;
     }
     for (size_t i = 0; i < loop.paths.size(); ++i)
@@ -30,6 +30,14 @@ bool valid_loop(const ExtrusionLoop &loop, bool allow_hole = false)
             return false;
 
     return true;
+}
+
+// Distance between adjacent passes. Overhanging wall segments use bridging flow,
+// hence round strands.
+double lane_spacing_mm(const ExtrusionPath &path)
+{
+    return is_bridge(path.role()) ? Flow::bridge_extrusion_spacing(path.width)
+                                  : Flow::rounded_rectangle_extrusion_spacing(path.width, path.height);
 }
 
 bool valid_tilt(double angle, double height)
@@ -145,7 +153,7 @@ bool add_stiffener_at(ExtrusionLoop &loop, const Polygon &contour, const Polygon
     if (!std::isfinite(outer.width) || !std::isfinite(outer.height) ||
         outer.width <= 0. || outer.height <= 0. || outer.mm3_per_mm <= 0.)
         return false;
-    const double spacing = scale_(Flow::rounded_rectangle_extrusion_spacing(outer.width, outer.height));
+    const double spacing = scale_(lane_spacing_mm(outer));
     const double width = scale_(outer.width);
     const Point root(x, coord_t(std::llround(entry.y)));
     const double end_y = std::min(crossings[1], first_hole_y(holes, double(x) - spacing, double(x), entry.y));
@@ -270,6 +278,50 @@ bool add_stiffener_at(ExtrusionLoop &loop, const Polygon &contour, const Polygon
 }
 
 } // namespace
+
+double section_orientation(const Polygon &contour)
+{
+    const Points &points = contour.points;
+    if (points.size() < 3) return 0.;
+    // Area moments about a vertex, in mm, to stay well within double precision.
+    const Point origin = points.front();
+    double area = 0., mx = 0., my = 0., mxx = 0., myy = 0., mxy = 0.;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const Vec2d a = unscale(Point(points[i] - origin)), b = unscale(Point(points[(i + 1) % points.size()] - origin));
+        const double cross = a.x() * b.y() - b.x() * a.y();
+        area += cross / 2.;
+        mx   += cross * (a.x() + b.x()) / 6.;
+        my   += cross * (a.y() + b.y()) / 6.;
+        mxx  += cross * (a.x() * a.x() + a.x() * b.x() + b.x() * b.x()) / 12.;
+        myy  += cross * (a.y() * a.y() + a.y() * b.y() + b.y() * b.y()) / 12.;
+        mxy  += cross * (a.x() * b.y() + 2. * a.x() * a.y() + 2. * b.x() * b.y() + b.x() * a.y()) / 24.;
+    }
+    if (area == 0.) return 0.;
+    const Vec2d centroid(mx / area, my / area);
+    const double vxx = mxx / area - centroid.x() * centroid.x();
+    const double vyy = myy / area - centroid.y() * centroid.y();
+    const double vxy = mxy / area - centroid.x() * centroid.y();
+    const double mean = (vxx + vyy) / 2., spread = std::hypot((vxx - vyy) / 2., vxy);
+    // Standard deviations in a ratio below 1.5: not elongated enough.
+    if (!(mean > 0.) || mean + spread < 1.5 * 1.5 * (mean - spread)) return 0.;
+
+    const double angle = std::atan2(2. * vxy, vxx - vyy) / 2.; // in [-90, 90] degrees
+    const Vec2d chord(std::cos(angle), std::sin(angle));
+    double front = 0., back = 0.;
+    for (const Point &point : points) {
+        const double along = (unscale(Point(point - origin)) - centroid).dot(chord);
+        front = std::max(front, -along);
+        back  = std::max(back, along);
+    }
+    // A symmetric section has no trailing edge: keep the direction nearest to +X.
+    const bool flip = front > 1.05 * back;
+    return normalized_orientation(angle * 180. / PI + (flip ? 180. : 0.));
+}
+
+double normalized_orientation(double degrees)
+{
+    return std::remainder(degrees, 360.);
+}
 
 bool add_stiffener(ExtrusionLoop &loop, double angle_degrees, double height_from_first_spiral_layer,
                    double orientation_degrees)
@@ -552,89 +604,93 @@ bool connect_holes(ExtrusionLoop &outer, const std::vector<ExtrusionLoop> &holes
             double length = 0.;
         } best;
 
-        for (size_t child = 1; child < originals.size(); ++child) {
-            if (connected[child]) continue;
-            const BoundingBox bounds = get_extents(material.holes[child - 1]);
-            const coord_t x = bounds.min.x() + (bounds.max.x() - bounds.min.x()) / 2;
-            const auto child_crossings = hole_crossings(originals[child]->paths, x);
-            if (child_crossings.size() < 2 || child_crossings.front().point.y() == child_crossings.back().point.y())
-                continue;
-            // Approach from +Y: attach to the upper side of the hole and look
-            // for a connected boundary above it (exterior or preceding hole).
-            const HoleCrossing &to = child_crossings.back();
-            for (size_t parent = 0; parent < originals.size(); ++parent) {
-                if (!connected[parent]) continue;
-                for (const HoleCrossing &from : hole_crossings(originals[parent]->paths, x)) {
-                    const double length = double(from.point.y()) - double(to.point.y());
-                    if (length <= 0. || (best.child != 0 && length >= best.length)) continue;
-                    const ExtrusionPath &source = originals[parent]->paths[from.path];
-                    if (!std::isfinite(source.width) || !std::isfinite(source.height) ||
-                        source.width <= 0. || source.height <= 0. || source.mm3_per_mm <= 0.) return false;
-                    const double width = scale_(source.width);
-                    // A preceding hole may provide a bridging wall segment.
-                    // The connector inherits its flow, so use its round-strand spacing.
-                    const double lane_spacing = scale_(is_bridge(source.role())
-                        ? Flow::bridge_extrusion_spacing(source.width)
-                        : Flow::rounded_rectangle_extrusion_spacing(source.width, source.height));
-                    if (lane_spacing <= 0. || length <= 2. * width) continue;
-                    HoleCrossing active_from = from;
-                    bool found = false;
-                    for (const HoleCrossing &candidate : hole_crossings(result.paths, x)) {
-                        if (owners[candidate.path] == int(parent) &&
-                            (candidate.point - from.point).cast<double>().norm() <= 2.) {
-                            active_from = candidate;
-                            found = true;
-                            break;
+        // Prefer the +Y side. Only when no remaining hole can be joined from there
+        // (another hole in the way, or a wall too thin), approach from -Y, which is
+        // the same construction rotated by half a turn.
+        for (const int side : {1, -1}) {
+            if (best.child != 0) break;
+            for (size_t child = 1; child < originals.size(); ++child) {
+                if (connected[child]) continue;
+                const BoundingBox bounds = get_extents(material.holes[child - 1]);
+                const coord_t x = bounds.min.x() + (bounds.max.x() - bounds.min.x()) / 2;
+                const auto child_crossings = hole_crossings(originals[child]->paths, x);
+                if (child_crossings.size() < 2 || child_crossings.front().point.y() == child_crossings.back().point.y())
+                    continue;
+                // Attach to the side of the hole facing the approach and look for a
+                // connected boundary beyond it (exterior or preceding hole).
+                const HoleCrossing &to = side > 0 ? child_crossings.back() : child_crossings.front();
+                for (size_t parent = 0; parent < originals.size(); ++parent) {
+                    if (!connected[parent]) continue;
+                    for (const HoleCrossing &from : hole_crossings(originals[parent]->paths, x)) {
+                        const double length = side * (double(from.point.y()) - double(to.point.y()));
+                        if (length <= 0. || (best.child != 0 && length >= best.length)) continue;
+                        const ExtrusionPath &source = originals[parent]->paths[from.path];
+                        if (!std::isfinite(source.width) || !std::isfinite(source.height) ||
+                            source.width <= 0. || source.height <= 0. || source.mm3_per_mm <= 0.) return false;
+                        const double width = scale_(source.width);
+                        // A preceding hole may provide a bridging wall segment.
+                        // The connector inherits its flow, so use its round-strand spacing.
+                        const double lane_spacing = scale_(lane_spacing_mm(source));
+                        if (lane_spacing <= 0. || length <= 2. * width) continue;
+                        HoleCrossing active_from = from;
+                        bool found = false;
+                        for (const HoleCrossing &candidate : hole_crossings(result.paths, x)) {
+                            if (owners[candidate.path] == int(parent) &&
+                                (candidate.point - from.point).cast<double>().norm() <= 2.) {
+                                active_from = candidate;
+                                found = true;
+                                break;
+                            }
                         }
+                        if (!found) continue;
+                        ExtrusionPaths parent_paths, child_paths;
+                        std::vector<int> parent_owners, child_owners;
+                        rotate_at(result.paths, owners, active_from, parent_paths, parent_owners);
+                        if (!trim_attachment(parent_paths, parent_owners, active_from.point, lane_spacing, int(parent))) continue;
+                        const ExtrusionPaths &boundary = originals[child]->paths;
+                        rotate_at(boundary, std::vector<int>(boundary.size(), int(child)), to, child_paths, child_owners);
+                        // Cut the beginning of the clockwise hole traversal. Arrive
+                        // at the outbound port and leave at the central port after the lap.
+                        reverse_paths(child_paths, child_owners);
+                        if (!trim_attachment(child_paths, child_owners, to.point, lane_spacing, int(child))) {
+                            // The hole is too small to keep distinct entry/exit ports.
+                            // Rebuild without it so it no longer blocks other joins or fins.
+                            std::vector<ExtrusionLoop> remaining_holes = holes;
+                            remaining_holes.erase(remaining_holes.begin() + (child - 1));
+                            if (!connect_holes(outer, remaining_holes, grids,
+                                               height_from_first_spiral_layer, grid_origin_x)) return false;
+                            // Commit the closed hole even if no holes or grid fins remain.
+                            outer.set_loop_role(outer.loop_role() | elrAeroWing);
+                            return true;
+                        }
+                        reverse_paths(child_paths, child_owners);
+                        const Polyline inbound {child_paths.back().last_point(), parent_paths.front().first_point()};
+                        if (!diff_pl(inbound, allowed).empty()) continue;
+                        // The exterior is CCW and holes are CW. Approaching a hole
+                        // from +Y must therefore use the +X lane (-X from -Y) on the outward leg
+                        // and the centre line on return. The opposite pairing crosses
+                        // the contour traversal at the attachments.
+                        const coord_t lane_x = x + side * coord_t(std::llround(lane_spacing));
+                        Polyline outbound {parent_paths.back().last_point(),
+                            Point(lane_x, active_from.point.y() - side * coord_t(std::llround(width))),
+                            Point(lane_x, to.point.y() + side * coord_t(std::llround(width))), child_paths.front().first_point()};
+                        if (!diff_pl(outbound, allowed).empty()) continue;
+                        // Do not switch lanes to squeeze past another connector:
+                        // preserve the winding-compatible order and reject that route.
+                        if (!intersection_pl(outbound, connector_clearance).empty() ||
+                            !intersection_pl(inbound, connector_clearance).empty()) continue;
+                        ExtrusionPath connector = source;
+                        connector.polyline = outbound;
+                        parent_paths.push_back(connector);
+                        parent_owners.push_back(-1);
+                        for (ExtrusionPath &path : child_paths) parent_paths.push_back(std::move(path));
+                        parent_owners.insert(parent_owners.end(), child_owners.begin(), child_owners.end());
+                        connector.polyline = inbound;
+                        parent_paths.push_back(std::move(connector));
+                        parent_owners.push_back(-1);
+                        best = {child, std::move(parent_paths), std::move(parent_owners),
+                                std::move(outbound), inbound, source.width, length};
                     }
-                    if (!found) continue;
-                    ExtrusionPaths parent_paths, child_paths;
-                    std::vector<int> parent_owners, child_owners;
-                    rotate_at(result.paths, owners, active_from, parent_paths, parent_owners);
-                    if (!trim_attachment(parent_paths, parent_owners, active_from.point, lane_spacing, int(parent))) continue;
-                    const ExtrusionPaths &boundary = originals[child]->paths;
-                    rotate_at(boundary, std::vector<int>(boundary.size(), int(child)), to, child_paths, child_owners);
-                    // Cut the beginning of the clockwise hole traversal. Arrive
-                    // at the +X port and leave at the central port after the lap.
-                    reverse_paths(child_paths, child_owners);
-                    if (!trim_attachment(child_paths, child_owners, to.point, lane_spacing, int(child))) {
-                        // The hole is too small to keep distinct entry/exit ports.
-                        // Rebuild without it so it no longer blocks other joins or fins.
-                        std::vector<ExtrusionLoop> remaining_holes = holes;
-                        remaining_holes.erase(remaining_holes.begin() + (child - 1));
-                        if (!connect_holes(outer, remaining_holes, grids,
-                                           height_from_first_spiral_layer, grid_origin_x)) return false;
-                        // Commit the closed hole even if no holes or grid fins remain.
-                        outer.set_loop_role(outer.loop_role() | elrAeroWing);
-                        return true;
-                    }
-                    reverse_paths(child_paths, child_owners);
-                    const Polyline inbound {child_paths.back().last_point(), parent_paths.front().first_point()};
-                    if (!diff_pl(inbound, allowed).empty()) continue;
-                    // The exterior is CCW and holes are CW. Approaching a hole
-                    // from +Y must therefore use the +X lane on the outward leg
-                    // and the centre line on return. The opposite pairing crosses
-                    // the contour traversal at the attachments.
-                    const coord_t lane_x = x + coord_t(std::llround(lane_spacing));
-                    Polyline outbound {parent_paths.back().last_point(),
-                        Point(lane_x, active_from.point.y() - coord_t(std::llround(width))),
-                        Point(lane_x, to.point.y() + coord_t(std::llround(width))), child_paths.front().first_point()};
-                    if (!diff_pl(outbound, allowed).empty()) continue;
-                    // Do not switch lanes to squeeze past another connector:
-                    // preserve the winding-compatible order and reject that route.
-                    if (!intersection_pl(outbound, connector_clearance).empty() ||
-                        !intersection_pl(inbound, connector_clearance).empty()) continue;
-                    ExtrusionPath connector = source;
-                    connector.polyline = outbound;
-                    parent_paths.push_back(connector);
-                    parent_owners.push_back(-1);
-                    for (ExtrusionPath &path : child_paths) parent_paths.push_back(std::move(path));
-                    parent_owners.insert(parent_owners.end(), child_owners.begin(), child_owners.end());
-                    connector.polyline = inbound;
-                    parent_paths.push_back(std::move(connector));
-                    parent_owners.push_back(-1);
-                    best = {child, std::move(parent_paths), std::move(parent_owners),
-                            std::move(outbound), inbound, source.width, length};
                 }
             }
         }

@@ -5366,7 +5366,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("aero_wing_stiffener_orientation", coFloat);
     def->label = L("Stiffener orientation");
     def->category = L("Others");
-    def->tooltip = L("Orientation of all AeroWing stiffeners and hole connections around Z. 0 degrees points along +Y, +90 along -X, and -90 along +X. Both stiffener sets share this orientation; spacing and tilt follow the rotated axes.");
+    def->tooltip = L("Orientation of all AeroWing stiffeners and hole connections around Z, relative to the part. 0 degrees goes straight across the thickness of a wing section, whatever its rotation on the plate, and 90 degrees along its chord. For sections that are not elongated, 0 degrees points along the plate's +Y. Both stiffener sets share this orientation; spacing and tilt follow the rotated axes.");
     def->sidetext = L("°");
     def->min = -180.;
     def->max = 180.;

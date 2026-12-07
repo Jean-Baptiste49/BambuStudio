@@ -194,13 +194,26 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
         // Anchor the tilt at the first layer that actually receives a stiffener,
         // accounting for both solid-bottom layer count and minimum thickness.
         double first_spiral_z = this->layer()->slice_z;
+        const Layer *first_spiral_layer = this->layer();
         for (const Layer *candidate : this->layer()->object()->layers()) {
             if (candidate->id() >= size_t(region_config.bottom_shell_layers.value) &&
                 candidate->print_z >= region_config.bottom_shell_thickness - EPSILON) {
                 first_spiral_z = candidate->slice_z;
+                first_spiral_layer = candidate;
                 break;
             }
         }
+        // Follow the section rather than the plate, so that the part can be turned
+        // freely. A single reference layer keeps all layers aligned with each other.
+        double section_orientation = 0.;
+        const ExPolygons &reference = first_spiral_layer->lslices;
+        if (!reference.empty())
+            section_orientation = AeroWing::section_orientation(
+                std::max_element(reference.begin(), reference.end(), [](const ExPolygon &a, const ExPolygon &b) {
+                    return a.contour.area() < b.contour.area();
+                })->contour);
+        const double orientation = AeroWing::normalized_orientation(
+            section_orientation + print_config.aero_wing_stiffener_orientation.value);
         if (!slices.surfaces.front().expolygon.holes.empty()) {
             auto flattened = this->perimeters.flatten();
             ExtrusionLoop *outer = nullptr;
@@ -216,10 +229,23 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
                 else
                     throw SlicingError(L("AeroWing requires one exterior perimeter and one perimeter per hole."));
             }
-            if (outer == nullptr || holes.size() != slices.surfaces.front().expolygon.holes.size() || !this->thin_fills.empty())
+            // Neighbouring holes closer than a line width share one perimeter, e.g. the
+            // fragments left where a ribbed spar ends. Every hole must still be enclosed
+            // by a hole perimeter: one merging with the exterior would open the skin.
+            const Polygons &slice_holes = slices.surfaces.front().expolygon.holes;
+            const bool all_holes_enclosed = std::all_of(slice_holes.begin(), slice_holes.end(), [&holes](const Polygon &slice_hole) {
+                return std::any_of(holes.begin(), holes.end(), [&slice_hole](const ExtrusionLoop &hole) {
+                    return hole.polygon().contains(slice_hole.points.front());
+                });
+            });
+            if (outer == nullptr || holes.empty() || !all_holes_enclosed || !this->thin_fills.empty())
                 throw SlicingError(L("AeroWing requires one exterior perimeter and one perimeter per hole."));
-            if (!AeroWing::connect_holes(*outer, holes, grids, this->layer()->slice_z - first_spiral_z,
-                                         0, print_config.aero_wing_stiffener_orientation.value))
+            // If a hole cannot be reached in the requested direction, try straight across
+            // the thickness, then the direction taken relative to the plate.
+            const double orientations[] {orientation, section_orientation, print_config.aero_wing_stiffener_orientation.value};
+            if (std::none_of(std::begin(orientations), std::end(orientations), [&](double degrees) {
+                    return AeroWing::connect_holes(*outer, holes, grids, this->layer()->slice_z - first_spiral_z, 0, degrees);
+                }))
                 throw SlicingError(L("AeroWing could not connect every hole through the available material. Check the clearance between the contours."));
             // Preserve the collection hierarchy expected by cooling assignment,
             // but discard the old separate loops and their obsolete node ranges.
@@ -244,7 +270,7 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const Perimet
         auto *loop = dynamic_cast<ExtrusionLoop *>(entity);
         if (loop == nullptr || !this->thin_fills.entities.empty() ||
             !AeroWing::add_stiffeners(*loop, grids, this->layer()->slice_z - first_spiral_z,
-                                         0, print_config.aero_wing_stiffener_orientation.value))
+                                         0, orientation))
             throw SlicingError(L("AeroWing could not fit a stiffener inside this cross-section. Use a wider section without holes or overhangs."));
     }
 }

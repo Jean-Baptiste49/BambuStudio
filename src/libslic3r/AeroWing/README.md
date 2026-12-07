@@ -82,6 +82,8 @@ When another hole blocks the route toward -Y, the connector starts at the lower
 boundary of the preceding hole above it. Successive holes are therefore visited on the same connected
 branch, with the return pass leading back to the exterior. All connectors are
 checked against the material between the contours, so none cross a hole interior.
+A hole that cannot be reached from +Y (another hole crosses above it, or the wall
+above is too thin) is joined from the -Y side instead.
 Their positions follow the hole centres on each layer independently of the angle
 and spacing of the ordinary grid. A grid fin meeting a hole is shortened to the
 first hole boundary, keeping its rounded return tip and the usual one-extrusion-
@@ -90,15 +92,21 @@ including sloping hole boundaries and holes touching only the offset pass.
 Grid fins that conflict with a dedicated connector or have insufficient room
 even after shortening are omitted.
 
+Holes so close that their perimeters merge are joined as a single hole.
 Every hole must be connected. Insufficient clearance for a hole connector causes
 an explicit slicing error, leaving the original geometry intact. It does not
-silently discard that hole's perimeter. The current route follows -Y from an upper
-boundary; it does not detour around an obstruction in X. Separate disconnected
+silently discard that hole's perimeter. Routes are straight along Y; they do
+not detour around an obstruction in X. Separate disconnected
 islands remain unsupported. On solid-bottom layers the ordinary hole perimeters
 are printed normally, before the continuous spiral traversal begins.
 
-Placement follows the slicer's object coordinates; there is no airfoil or chord
-recognition. Spacing is measured along X, not perpendicular to the inclined
+Directions follow the section, not the plate: X above means along the chord,
+toward the trailing edge, and Y across the thickness. The chord is the principal
+axis of the first spiral layer's contour and is shared by every layer, so a wing
+can be placed at any angle on the plate. **Stiffener orientation** is added to
+it. Sections that are not elongated (square, round...) use the plate axes. If a
+hole cannot be joined in the requested direction, straight across the thickness
+and then the plate direction are tried for that layer. Spacing is measured along X, not perpendicular to the inclined
 stiffener planes.
 
 Unsupported sections (multiple islands or bridge

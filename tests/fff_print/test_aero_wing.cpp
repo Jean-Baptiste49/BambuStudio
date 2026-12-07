@@ -261,6 +261,26 @@ TEST_CASE("AeroWing rejects an invalid second grid without changing the perimete
     REQUIRE(loop.paths.front().polyline.points == original.paths.front().polyline.points);
 }
 
+TEST_CASE("AeroWing orientation follows an elongated section at any rotation", "[AeroWing]")
+{
+    // Blunt leading edge at -X, pointed trailing edge at +X.
+    const Polygon airfoil {Point::new_scale(0, -8), Point::new_scale(30, -12), Point::new_scale(200, 0),
+                           Point::new_scale(30, 12), Point::new_scale(0, 8)};
+    for (int degrees = -180; degrees <= 180; degrees += 15) {
+        Polygon rotated = airfoil;
+        rotated.rotate(degrees * PI / 180.);
+        rotated.translate(Point::new_scale(70, -40));
+        CAPTURE(degrees);
+        const double error = AeroWing::normalized_orientation(AeroWing::section_orientation(rotated) - degrees);
+        REQUIRE(std::abs(error) < 0.01);
+        rotated.reverse();
+        REQUIRE(std::abs(AeroWing::normalized_orientation(AeroWing::section_orientation(rotated) - degrees)) < 0.01);
+    }
+    // No chord to follow: keep the plate axes.
+    const Polygon square {Point::new_scale(0, 0), Point::new_scale(20, 0), Point::new_scale(20, 20), Point::new_scale(0, 20)};
+    REQUIRE(AeroWing::section_orientation(square) == 0.);
+}
+
 TEST_CASE("AeroWing retains fins across small concave skin variations", "[AeroWing]")
 {
     const double bump = GENERATE(0., 0.04, 0.08);
@@ -525,8 +545,9 @@ TEST_CASE("AeroWing leaves the exterior intact when a hole cannot be connected",
 {
     ExtrusionLoop outer = make_loop(rectangle(30, 20));
     const ExtrusionLoop original = outer;
-    Polygon polygon = rectangle(4, 4);
-    polygon.translate(Point(scale_(13.), scale_(15.8)));
+    // Too little clearance on both the +Y and -Y sides.
+    Polygon polygon = rectangle(4, 19.2);
+    polygon.translate(Point(scale_(13.), scale_(0.4)));
     polygon.make_clockwise();
     ExtrusionLoop hole = make_loop(polygon);
     hole.set_loop_role(elrPerimeterHole);
@@ -534,6 +555,73 @@ TEST_CASE("AeroWing leaves the exterior intact when a hole cannot be connected",
     REQUIRE(outer.loop_role() == original.loop_role());
     REQUIRE(outer.paths.size() == original.paths.size());
     REQUIRE(outer.paths.front().polyline.points == original.paths.front().polyline.points);
+}
+
+TEST_CASE("AeroWing joins a hole from -Y when +Y is obstructed", "[AeroWing]")
+{
+    ExtrusionLoop outer = make_loop(rectangle(60, 40));
+    std::vector<ExtrusionLoop> holes;
+    auto add_hole = [&](double x, double y, double width, double height) {
+        Polygon polygon = rectangle(width, height);
+        polygon.translate(Point(scale_(x), scale_(y)));
+        polygon.make_clockwise();
+        holes.push_back(make_loop(polygon));
+        holes.back().set_loop_role(elrPerimeterHole);
+    };
+    double connector_length = 0.;
+    SECTION("wall above too thin") {
+        add_hole(20, 35.6, 4, 4);
+        connector_length = 35.6;
+    }
+    SECTION("another hole just above") {
+        add_hole(20, 10, 4, 4);
+        add_hole(20, 14.6, 4, 4);
+        connector_length = 10. + (40. - 18.6);
+    }
+    ExPolygon material(outer.polygon());
+    double boundary_length = outer.length();
+    for (const ExtrusionLoop &hole : holes) {
+        material.holes.push_back(hole.polygon());
+        boundary_length += hole.length();
+    }
+    const double spacing = Flow::rounded_rectangle_extrusion_spacing(outer.paths.front().width, outer.paths.front().height);
+    REQUIRE(AeroWing::connect_holes(outer, holes, 1000.));
+    check_closed(outer);
+    for (const ExtrusionPath &path : outer.paths)
+        REQUIRE(diff_pl(path.polyline, offset(material, 2.f)).empty());
+    REQUIRE(unscale<double>(outer.length() - boundary_length) ==
+            Approx(2. * connector_length - holes.size() * 2. * spacing).margin(1e-4));
+    Points traversal;
+    for (const ExtrusionPath &path : outer.paths)
+        for (const Point &point : path.polyline.points)
+            if (traversal.empty() || traversal.back() != point) traversal.push_back(point);
+    traversal.pop_back();
+    for (size_t i = 0; i < traversal.size(); ++i)
+        for (size_t j = i + 2; j < traversal.size(); ++j) {
+            if ((j + 1) % traversal.size() == i) continue;
+            Point intersection;
+            REQUIRE_FALSE(Line(traversal[i], traversal[i + 1]).intersection(
+                Line(traversal[j], traversal[(j + 1) % traversal.size()]), &intersection));
+        }
+}
+
+TEST_CASE("AeroWing accepts overhang segments on the exterior", "[AeroWing]")
+{
+    ExtrusionLoop outer = make_loop(rectangle(60, 40));
+    const ExtrusionPath prototype = outer.paths.front();
+    const Points points = prototype.polyline.points;
+    outer.paths.clear();
+    for (size_t i = 1; i < points.size(); ++i) {
+        ExtrusionPath path = prototype;
+        path.polyline = Polyline {points[i - 1], points[i]};
+        if (i == 2) path.set_extrusion_role(erOverhangPerimeter);
+        outer.paths.push_back(std::move(path));
+    }
+    REQUIRE(AeroWing::add_stiffeners(outer, 20.));
+    REQUIRE(outer.loop_role() & elrAeroWing);
+    check_closed(outer);
+    REQUIRE(std::any_of(outer.paths.begin(), outer.paths.end(),
+        [](const ExtrusionPath &path) { return path.role() == erOverhangPerimeter; }));
 }
 
 TEST_CASE("AeroWing shortens grid fins at the first hole instead of dropping them", "[AeroWing]")
